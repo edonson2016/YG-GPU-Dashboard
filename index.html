@@ -81,16 +81,18 @@ button.theme{margin-left:auto;background:none;border:1px solid var(--border);col
 
   <section class="card">
     <div class="hhead"><div><h2>GPUs held vs in use</h2>
-      <p class="sub" id="hnote">All B200 GPUs held by the two labs (dgx-b200 and MIG partitions).</p></div>
-      <div class="seg" id="hrange" role="group" aria-label="Time range"></div></div>
-    <p class="sub">"In use" = duty cycle ≥ 5 % or ≥ 1 GiB memory, from the cluster's per-GPU exporter; it starts with the live board (Nov 20, 2026). Before that, "held" is rebuilt from Slurm accounting, which records allocations but not whether a GPU was busy.</p>
+      <p class="sub" id="lnote">All B200 GPUs held by the two labs (dgx-b200 and MIG partitions), last 14 days.</p></div>
+      <div class="seg" id="labsel" role="group" aria-label="Lab"></div></div>
+    <p class="sub">"In use" = duty cycle ≥ 5 % or ≥ 1 GiB memory, from the cluster's per-GPU exporter. The lab split is by Slurm account (Gardner = jacobrg-*, Yatskar = myatskar-*).</p>
     <div class="legend"><span><i style="background:var(--series-1)"></i>Held</span><span><i style="background:var(--series-2)"></i>In use</span></div>
     <div id="trend"></div>
   </section>
 
   <section class="card" id="hist">
-    <h2>By lab, before the board</h2>
-    <p class="sub">GPUs allocated to the Gardner (jacobrg-*) and Yatskar (myatskar-*) accounts up to the board's start, averaged per hour (per day on ranges over 6 weeks). Follows the time range chosen above.</p>
+    <div class="hhead"><div><h2>By lab, before the board</h2>
+      <p class="sub" id="hnote">Rebuilt from Slurm accounting.</p></div>
+      <div class="seg" id="hrange" role="group" aria-label="Time range"></div></div>
+    <p class="sub">GPUs allocated to the Gardner (jacobrg-*) and Yatskar (myatskar-*) accounts up to the board's start (Nov 20, 2026), averaged per hour (per day on ranges over 6 weeks). Allocation only: Slurm doesn't record whether a GPU was busy.</p>
     <div class="legend"><span><i style="background:var(--series-1)"></i>Gardner lab</span><span><i style="background:var(--series-2)"></i>Yatskar lab</span></div>
     <h3>GPUs held</h3><div id="hheld"></div>
     <h3>GPUs waiting in the queue</h3><div id="hpend"></div>
@@ -146,33 +148,38 @@ function tiles(b){
   $("#tiles").innerHTML = items.map(([k, v, s]) => `<div class="card tile"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${esc(s)}</div></div>`).join("");
 }
 
-let LIVE = [];
-function bucket(h, step){
-  const m = new Map();
-  for (const d of h) { const k = Math.floor(d.t / step) * step, r = m.get(k) || {t: k, held: 0, busy: 0, n: 0};
-    r.held += d.held; r.busy += d.busy; r.n++; m.set(k, r); }
-  return [...m.values()].sort((a, c) => a.t - c.t).map(r => ({t: r.t, held: r.held / r.n, busy: r.busy / r.n}));
+let LIVE = [], SPLIT = {}, LAB = "both";
+try { LAB = localStorage.getItem("lab") || "both"; } catch (e) {}
+const LABS = [["both", "Both labs"], ["gardner", "Gardner"], ["yatskar", "Yatskar"]];
+function trendData(){                          // live samples; per-lab from entry.labs (new) or history_labs.json (rebuilt)
+  return LIVE.map(d => {
+    const s = d.labs || SPLIT[d.t];
+    if (!s) return LAB === "both" ? {...d} : {t: d.t, held: null, busy: null};
+    const g = s.gardner, y = s.yatskar;
+    if (LAB === "both") return {t: d.t, held: g[0] + y[0], busy: g[1] + y[1], idle: g[0] + y[0] - g[1] - y[1], pending: g[2] + y[2], ga: g[0], ya: y[0]};
+    const v = LAB === "gardner" ? g : y;
+    return {t: d.t, held: v[0], busy: v[1], idle: v[0] - v[1], pending: v[2]};
+  });
 }
-function trendData(){                          // rebuilt "held" before the board + live samples after it
-  if (!H.range) return LIVE.map(d => ({...d}));
-  const S = hseries(H.segs.slice(0, H.range)), liveStart = LIVE.length ? LIVE[0].t : Infinity;
-  const back = S.t.map((t, i) => ({t, held: S.g.gardner.held[i] + S.g.yatskar.held[i], busy: null,
-    ga: S.g.gardner.held[i], ya: S.g.yatskar.held[i]})).filter(d => d.t < liveStart);
-  return back.concat(bucket(LIVE, S.daily ? 86400 : 3600).map(d => ({...d, daily: S.daily})))
-    .map(d => ({...d, daily: S.daily}));
+function labsel(){
+  $("#labsel").innerHTML = LABS.map(([k, l]) => `<button type="button" data-k="${k}" aria-pressed="${k === LAB}">${l}</button>`).join("");
+  $("#labsel").querySelectorAll("button").forEach(b => b.onclick = () => { LAB = b.dataset.k;
+    try { localStorage.setItem("lab", LAB); } catch (e) {} labsel(); trend(); });
+  $("#lnote").textContent = (LAB === "both" ? "All B200 GPUs held by the two labs" : `B200 GPUs held under the ${LAB === "gardner" ? "Gardner (jacobrg-*)" : "Yatskar (myatskar-*)"} accounts`)
+    + " (dgx-b200 and MIG partitions), last 14 days.";
 }
 function trend(){
   const el = $("#trend"), h = trendData();
   if (h.length < 2){ el.innerHTML = `<p class="sub">Collecting history: the trend appears after a few refreshes.</p>`; return; }
   const W = 1100, H = 240, m = {l:36, r:12, t:10, b:26};
-  const x0 = h[0].t, x1 = h[h.length - 1].t, ymax = Math.max(4, ...h.map(d => d.held)) * 1.1;
+  const x0 = h[0].t, x1 = h[h.length - 1].t, ymax = Math.max(4, ...h.map(d => d.held || 0)) * 1.1;
   const X = t => m.l + (W - m.l - m.r) * (t - x0) / Math.max(1, x1 - x0), Y = v => H - m.b - (H - m.t - m.b) * v / ymax;
   const path = k => { let s = "", pen = false;
     for (const d of h) { if (d[k] == null) { pen = false; continue; }
       s += (pen ? "L" : "M") + X(d.t).toFixed(1) + "," + Y(d[k]).toFixed(1); pen = true; }
     return s; };
   const fmtX = (x1 - x0) > 3 * 86400 ? fmtD : fmtT;
-  const ls = LIVE.length && LIVE[0].t > x0 ? LIVE[0].t : null;
+  const ls = null;
   const ticks = 4, yt = Array.from({length: ticks + 1}, (_, i) => Math.round(ymax * i / ticks));
   const xt = Array.from({length: 5}, (_, i) => x0 + (x1 - x0) * i / 4);
   el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="GPUs held and in use over time">
@@ -197,10 +204,9 @@ function trend(){
       if (y == null) { n.setAttribute("visibility", "hidden"); continue; }
       n.setAttribute("visibility", "visible"); n.setAttribute("cx", X(d.t)); n.setAttribute("cy", Y(y)); }
     const f1 = v => v == null ? "—" : Number.isInteger(v) ? v : v.toFixed(1);
-    const when = d.daily ? fmtD(d.t) + " (daily avg)" : fmtT(d.t);
-    showTip(ev, `<b>${when}</b>${row("Held", f1(d.held))}` + (d.busy == null
-      ? `${row("Gardner lab", f1(d.ga))}${row("Yatskar lab", f1(d.ya))}${row("In use", "not recorded")}`
-      : `${row("In use", f1(d.busy))}${d.idle != null ? row("Idle", d.idle) : ""}${d.pending != null ? row("Pending", d.pending) : ""}`));
+    showTip(ev, `<b>${fmtT(d.t)}</b>` + (d.held == null ? row("Lab split", "not available")
+      : `${row("Held", f1(d.held))}${row("In use", f1(d.busy))}${d.idle != null ? row("Idle", d.idle) : ""}${d.pending != null ? row("Pending", d.pending) : ""}`
+        + (d.ga != null ? row("· Gardner held", d.ga) + row("· Yatskar held", d.ya) : "")));
   });
   hit.addEventListener("mouseleave", () => { hideTip(); el.querySelectorAll("#xh,#p1,#p2").forEach(n => n.setAttribute("visibility", "hidden")); });
 }
@@ -250,7 +256,8 @@ function alloc(b){
 const H = {segs: [], files: {}, range: 3};
 try { const r = localStorage.getItem("range"); if (r !== null) H.range = +r; } catch (e) {}
 const fmtD = t => new Date(t * 1000).toLocaleDateString([], {month: "short", day: "numeric", year: "numeric"});
-const RANGES = [[0, "Live"], [1, "1 mo"], [3, "3 mo"], [6, "6 mo"], [99, "All"]];
+const RANGES = [[1, "1 mo"], [3, "3 mo"], [6, "6 mo"], [99, "All"]];
+if (!H.range) H.range = 3;
 function hseries(segs){                       // concatenate hourly arrays, oldest first
   const t = [], g = {gardner: {held: [], pending: []}, yatskar: {held: [], pending: []}};
   for (const s of [...segs].reverse()) { const f = H.files[s.file]; if (!f) continue;
@@ -303,12 +310,9 @@ function hpeople(segs){
     rows.map(([w, r, t]) => `<tr><td>${esc(w)}</td><td class="num">${f0(r.gardner)}</td><td class="num">${f0(r.yatskar)}</td><td class="num">${f0(t)}</td><td class="num">${r.peak.toFixed(1)}</td></tr>`).join("") || `<tr><td colspan="5">No data yet.</td></tr>`}</tbody>`;
 }
 function hrender(){
-  $("#hrange").innerHTML = RANGES.map(([k, l]) => `<button type="button" data-k="${k}" aria-pressed="${k === H.range}" ${k && k !== 99 && k > H.segs.length ? "disabled" : ""}>${l}</button>`).join("");
+  $("#hrange").innerHTML = RANGES.map(([k, l]) => `<button type="button" data-k="${k}" aria-pressed="${k === H.range}" ${k !== 99 && k > H.segs.length ? "disabled" : ""}>${l}</button>`).join("");
   $("#hrange").querySelectorAll("button").forEach(b => b.onclick = () => { H.range = +b.dataset.k;
     try { localStorage.setItem("range", H.range); } catch (e) {} hrender(); });
-  trend();
-  $("#hist").style.display = H.range ? "" : "none";
-  if (!H.range) return;
   const segs = H.segs.slice(0, H.range);
   const S = hseries(segs);
   hchart($("#hheld"), S, "held", "GPUs held per lab over time");
@@ -322,11 +326,14 @@ async function loadHistory(){
     await Promise.all(H.segs.filter(s => !H.files[s.file] || idx.status !== "complete").map(s =>
       fetch("data/backfill/" + s.file + "?t=" + (s.built || idx.updated)).then(r => r.json()).then(f => H.files[s.file] = f)));
     const first = H.segs.length ? H.segs[H.segs.length - 1].start : null;
-    $("#hnote").textContent = !first ? "All B200 GPUs held by the two labs. History is being rebuilt from Slurm accounting…"
-      : idx.status === "complete" ? `All B200 GPUs held by the two labs, with history back to ${fmtD(first)}.`
-      : `All B200 GPUs held by the two labs. History rebuilt back to ${fmtD(first)} so far (goes back to Sep 2025).`;
+    $("#hnote").textContent = !first ? "Being rebuilt from Slurm accounting…"
+      : idx.status === "complete" ? `Rebuilt from Slurm accounting, ${fmtD(first)} – ${fmtD(H.segs[0].end)}.`
+      : `Rebuilt from Slurm accounting back to ${fmtD(first)} so far (goes back to Sep 2025).`;
     hrender();
-  } catch (e) { H.segs = []; H.range = 0; hrender(); }
+  } catch (e) { $("#hnote").textContent = "History not available yet."; }
+}
+async function loadSplit(){
+  try { SPLIT = await fetch("data/history_labs.json?t=" + Date.now()).then(r => r.json()); trend(); } catch (e) {}
 }
 
 async function load(){
@@ -341,6 +348,7 @@ $("#theme").onclick = () => { const r = document.documentElement, dark = r.datas
   r.dataset.theme = dark ? "light" : "dark"; try { localStorage.setItem("theme", r.dataset.theme); } catch (e) {} };
 try { const t = localStorage.getItem("theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
 load(); setInterval(load, 60000);
+labsel(); loadSplit();
 loadHistory(); setInterval(loadHistory, 600000);
 </script>
 </body>
