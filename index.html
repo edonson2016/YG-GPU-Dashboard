@@ -146,19 +146,42 @@ function tiles(b){
   $("#tiles").innerHTML = items.map(([k, v, s]) => `<div class="card tile"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${esc(s)}</div></div>`).join("");
 }
 
-function trend(h){
-  const el = $("#trend");
+let LIVE = [];
+function bucket(h, step){
+  const m = new Map();
+  for (const d of h) { const k = Math.floor(d.t / step) * step, r = m.get(k) || {t: k, held: 0, busy: 0, n: 0};
+    r.held += d.held; r.busy += d.busy; r.n++; m.set(k, r); }
+  return [...m.values()].sort((a, c) => a.t - c.t).map(r => ({t: r.t, held: r.held / r.n, busy: r.busy / r.n}));
+}
+function trendData(){                          // rebuilt "held" before the board + live samples after it
+  if (!H.range) return LIVE.map(d => ({...d}));
+  const S = hseries(H.segs.slice(0, H.range)), liveStart = LIVE.length ? LIVE[0].t : Infinity;
+  const back = S.t.map((t, i) => ({t, held: S.g.gardner.held[i] + S.g.yatskar.held[i], busy: null,
+    ga: S.g.gardner.held[i], ya: S.g.yatskar.held[i]})).filter(d => d.t < liveStart);
+  return back.concat(bucket(LIVE, S.daily ? 86400 : 3600).map(d => ({...d, daily: S.daily})))
+    .map(d => ({...d, daily: S.daily}));
+}
+function trend(){
+  const el = $("#trend"), h = trendData();
   if (h.length < 2){ el.innerHTML = `<p class="sub">Collecting history: the trend appears after a few refreshes.</p>`; return; }
   const W = 1100, H = 240, m = {l:36, r:12, t:10, b:26};
   const x0 = h[0].t, x1 = h[h.length - 1].t, ymax = Math.max(4, ...h.map(d => d.held)) * 1.1;
   const X = t => m.l + (W - m.l - m.r) * (t - x0) / Math.max(1, x1 - x0), Y = v => H - m.b - (H - m.t - m.b) * v / ymax;
-  const path = k => h.map((d, i) => (i ? "L" : "M") + X(d.t).toFixed(1) + "," + Y(d[k]).toFixed(1)).join("");
+  const path = k => { let s = "", pen = false;
+    for (const d of h) { if (d[k] == null) { pen = false; continue; }
+      s += (pen ? "L" : "M") + X(d.t).toFixed(1) + "," + Y(d[k]).toFixed(1); pen = true; }
+    return s; };
+  const fmtX = (x1 - x0) > 3 * 86400 ? fmtD : fmtT;
+  const ls = LIVE.length && LIVE[0].t > x0 ? LIVE[0].t : null;
   const ticks = 4, yt = Array.from({length: ticks + 1}, (_, i) => Math.round(ymax * i / ticks));
   const xt = Array.from({length: 5}, (_, i) => x0 + (x1 - x0) * i / 4);
   el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="GPUs held and in use over time">
     <g class="grid">${yt.map(v => `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(v)}" y2="${Y(v)}"/>`).join("")}</g>
     <g class="axis">${yt.map(v => `<text x="${m.l - 6}" y="${Y(v) + 4}" text-anchor="end">${v}</text>`).join("")}
-      ${xt.map(t => `<text x="${X(t)}" y="${H - 6}" text-anchor="middle">${fmtT(t)}</text>`).join("")}</g>
+      ${xt.map(t => `<text x="${X(t)}" y="${H - 6}" text-anchor="middle">${fmtX(t)}</text>`).join("")}</g>
+    ${ls ? `<line x1="${X(ls)}" x2="${X(ls)}" y1="${m.t}" y2="${H - m.b}" stroke="var(--text-muted)" stroke-width="1"/>
+      <text x="${X(ls) - 6}" y="${m.t + 10}" text-anchor="end" fill="var(--text-muted)" font-size="11">rebuilt from Slurm ←</text>
+      <text x="${X(ls) + 6}" y="${m.t + 10}" fill="var(--text-muted)" font-size="11">→ live board</text>` : ""}
     <path d="${path("held")}" fill="none" stroke="var(--series-1)" stroke-width="2" stroke-linejoin="round"/>
     <path d="${path("busy")}" fill="none" stroke="var(--series-2)" stroke-width="2" stroke-linejoin="round"/>
     <line id="xh" y1="${m.t}" y2="${H - m.b}" stroke="var(--text-muted)" stroke-dasharray="3 3" visibility="hidden"/>
@@ -169,10 +192,15 @@ function trend(h){
   hit.addEventListener("mousemove", ev => {
     const r = svg.getBoundingClientRect(), t = x0 + (x1 - x0) * ((ev.clientX - r.left) * W / r.width - m.l) / (W - m.l - m.r);
     let d = h[0]; for (const p of h) if (Math.abs(p.t - t) < Math.abs(d.t - t)) d = p;
-    for (const [id, y] of [["#xh", null], ["#p1", d.held], ["#p2", d.busy]]) {
-      const n = el.querySelector(id); n.setAttribute("visibility", "visible");
-      if (y === null) { n.setAttribute("x1", X(d.t)); n.setAttribute("x2", X(d.t)); } else { n.setAttribute("cx", X(d.t)); n.setAttribute("cy", Y(y)); } }
-    showTip(ev, `<b>${fmtT(d.t)}</b>${row("Held", d.held)}${row("In use", d.busy)}${row("Idle", d.idle)}${row("Pending", d.pending)}`);
+    const xl = el.querySelector("#xh"); xl.setAttribute("visibility", "visible"); xl.setAttribute("x1", X(d.t)); xl.setAttribute("x2", X(d.t));
+    for (const [id, y] of [["#p1", d.held], ["#p2", d.busy]]) { const n = el.querySelector(id);
+      if (y == null) { n.setAttribute("visibility", "hidden"); continue; }
+      n.setAttribute("visibility", "visible"); n.setAttribute("cx", X(d.t)); n.setAttribute("cy", Y(y)); }
+    const f1 = v => v == null ? "—" : Number.isInteger(v) ? v : v.toFixed(1);
+    const when = d.daily ? fmtD(d.t) + " (daily avg)" : fmtT(d.t);
+    showTip(ev, `<b>${when}</b>${row("Held", f1(d.held))}` + (d.busy == null
+      ? `${row("Gardner lab", f1(d.ga))}${row("Yatskar lab", f1(d.ya))}${row("In use", "not recorded")}`
+      : `${row("In use", f1(d.busy))}${d.idle != null ? row("Idle", d.idle) : ""}${d.pending != null ? row("Pending", d.pending) : ""}`));
   });
   hit.addEventListener("mouseleave", () => { hideTip(); el.querySelectorAll("#xh,#p1,#p2").forEach(n => n.setAttribute("visibility", "hidden")); });
 }
@@ -220,8 +248,9 @@ function alloc(b){
 
 // ---- history backfill (data/backfill/: index.json + one file per month, newest first) ----
 const H = {segs: [], files: {}, range: 3};
+try { const r = localStorage.getItem("range"); if (r !== null) H.range = +r; } catch (e) {}
 const fmtD = t => new Date(t * 1000).toLocaleDateString([], {month: "short", day: "numeric", year: "numeric"});
-const RANGES = [[1, "1 mo"], [3, "3 mo"], [6, "6 mo"], [99, "All"]];
+const RANGES = [[0, "Live"], [1, "1 mo"], [3, "3 mo"], [6, "6 mo"], [99, "All"]];
 function hseries(segs){                       // concatenate hourly arrays, oldest first
   const t = [], g = {gardner: {held: [], pending: []}, yatskar: {held: [], pending: []}};
   for (const s of [...segs].reverse()) { const f = H.files[s.file]; if (!f) continue;
@@ -274,9 +303,13 @@ function hpeople(segs){
     rows.map(([w, r, t]) => `<tr><td>${esc(w)}</td><td class="num">${f0(r.gardner)}</td><td class="num">${f0(r.yatskar)}</td><td class="num">${f0(t)}</td><td class="num">${r.peak.toFixed(1)}</td></tr>`).join("") || `<tr><td colspan="5">No data yet.</td></tr>`}</tbody>`;
 }
 function hrender(){
+  $("#hrange").innerHTML = RANGES.map(([k, l]) => `<button type="button" data-k="${k}" aria-pressed="${k === H.range}" ${k && k !== 99 && k > H.segs.length ? "disabled" : ""}>${l}</button>`).join("");
+  $("#hrange").querySelectorAll("button").forEach(b => b.onclick = () => { H.range = +b.dataset.k;
+    try { localStorage.setItem("range", H.range); } catch (e) {} hrender(); });
+  trend();
+  $("#hist").style.display = H.range ? "" : "none";
+  if (!H.range) return;
   const segs = H.segs.slice(0, H.range);
-  $("#hrange").innerHTML = RANGES.map(([k, l]) => `<button type="button" data-k="${k}" aria-pressed="${k === H.range}" ${k !== 99 && k > H.segs.length ? "disabled" : ""}>${l}</button>`).join("");
-  $("#hrange").querySelectorAll("button").forEach(b => b.onclick = () => { H.range = +b.dataset.k; hrender(); });
   const S = hseries(segs);
   hchart($("#hheld"), S, "held", "GPUs held per lab over time");
   hchart($("#hpend"), S, "pending", "GPUs waiting in the queue per lab over time");
@@ -289,17 +322,17 @@ async function loadHistory(){
     await Promise.all(H.segs.filter(s => !H.files[s.file] || idx.status !== "complete").map(s =>
       fetch("data/backfill/" + s.file + "?t=" + (s.built || idx.updated)).then(r => r.json()).then(f => H.files[s.file] = f)));
     const first = H.segs.length ? H.segs[H.segs.length - 1].start : null;
-    $("#hnote").textContent = !first ? "Rebuilding from Slurm accounting…" : idx.status === "complete"
-      ? `Rebuilt from Slurm accounting: ${fmtD(first)} to the board's start (${fmtD(H.segs[0].end)}).`
-      : `Rebuilding from Slurm accounting, newest month first: back to ${fmtD(first)} so far (goes back to Sep 2025).`;
+    $("#hnote").textContent = !first ? "All B200 GPUs held by the two labs. History is being rebuilt from Slurm accounting…"
+      : idx.status === "complete" ? `All B200 GPUs held by the two labs, with history back to ${fmtD(first)}.`
+      : `All B200 GPUs held by the two labs. History rebuilt back to ${fmtD(first)} so far (goes back to Sep 2025).`;
     hrender();
-  } catch (e) { $("#hnote").textContent = "History not available yet."; }
+  } catch (e) { H.segs = []; H.range = 0; hrender(); }
 }
 
 async function load(){
   try {
     const [b, h] = await Promise.all(["data/board.json", "data/history.json"].map(u => fetch(u + "?t=" + Date.now()).then(r => r.json())));
-    tiles(b); trend(h); people(b); pending(b); alloc(b);
+    LIVE = h; tiles(b); trend(); people(b); pending(b); alloc(b);
     const age = Math.round((Date.now() / 1000 - b.generated) / 60);
     $("#status").innerHTML = `<span class="dot" style="background:${age > 30 ? "var(--warning)" : "var(--good)"}"></span>updated ${fmtT(b.generated)} (${age} min ago)${age > 30 ? " — data is stale" : ""}`;
   } catch (e) { $("#status").innerHTML = `<span class="dot" style="background:var(--critical)"></span>could not load data`; }
