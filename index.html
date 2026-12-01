@@ -60,6 +60,13 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 .ramp{display:flex;gap:2px;align-items:center;font-size:11px;color:var(--text-muted)}
 .ramp span.sw{width:14px;height:10px;border-radius:2px}
 footer{max-width:1200px;margin:0 auto;padding:0 16px 24px;color:var(--text-muted);font-size:12px}
+h3{font-size:13px;font-weight:600;margin:14px 0 4px;color:var(--text-secondary)}
+.hhead{display:flex;flex-wrap:wrap;gap:8px 16px;justify-content:space-between;align-items:flex-start}
+.seg{display:inline-flex;border:1px solid var(--border);border-radius:7px;overflow:hidden}
+.seg button{background:none;border:0;border-left:1px solid var(--border);color:var(--text-secondary);padding:4px 11px;font:inherit;font-size:12px;cursor:pointer}
+.seg button:first-child{border-left:0}
+.seg button[aria-pressed="true"]{background:var(--border);color:var(--text-primary)}
+.seg button:disabled{color:var(--text-muted);cursor:default}
 button.theme{margin-left:auto;background:none;border:1px solid var(--border);color:var(--text-secondary);border-radius:6px;padding:3px 10px;cursor:pointer}
 </style>
 </head>
@@ -73,10 +80,23 @@ button.theme{margin-left:auto;background:none;border:1px solid var(--border);col
   <section class="tiles" id="tiles"></section>
 
   <section class="card">
-    <h2>GPUs held vs in use</h2>
-    <p class="sub">All B200 GPUs held by mailbox members (dgx-b200 and MIG partitions). "In use" = duty cycle ≥ 5 % or ≥ 1 GiB memory, from the cluster's per-GPU exporter.</p>
+    <div class="hhead"><div><h2>GPUs held vs in use</h2>
+      <p class="sub" id="hnote">All B200 GPUs held by the two labs (dgx-b200 and MIG partitions).</p></div>
+      <div class="seg" id="hrange" role="group" aria-label="Time range"></div></div>
+    <p class="sub">"In use" = duty cycle ≥ 5 % or ≥ 1 GiB memory, from the cluster's per-GPU exporter; it starts with the live board (Nov 20, 2026). Before that, "held" is rebuilt from Slurm accounting, which records allocations but not whether a GPU was busy.</p>
     <div class="legend"><span><i style="background:var(--series-1)"></i>Held</span><span><i style="background:var(--series-2)"></i>In use</span></div>
     <div id="trend"></div>
+  </section>
+
+  <section class="card" id="hist">
+    <h2>By lab, before the board</h2>
+    <p class="sub">GPUs allocated to the Gardner (jacobrg-*) and Yatskar (myatskar-*) accounts up to the board's start, averaged per hour (per day on ranges over 6 weeks). Follows the time range chosen above.</p>
+    <div class="legend"><span><i style="background:var(--series-1)"></i>Gardner lab</span><span><i style="background:var(--series-2)"></i>Yatskar lab</span></div>
+    <h3>GPUs held</h3><div id="hheld"></div>
+    <h3>GPUs waiting in the queue</h3><div id="hpend"></div>
+    <h3>GPU-hours by person</h3>
+    <p class="sub">Mailbox members by display name; everyone else on the lab accounts is grouped as "Other". Peak = highest hourly average.</p>
+    <div class="scroll"><table id="hpeople"></table></div>
   </section>
 
   <div class="two">
@@ -198,6 +218,84 @@ function alloc(b){
   $("#alloc").querySelectorAll(".cell").forEach(c => { c.addEventListener("mousemove", ev => showTip(ev, esc(c.dataset.t))); c.addEventListener("mouseleave", hideTip); });
 }
 
+// ---- history backfill (data/backfill/: index.json + one file per month, newest first) ----
+const H = {segs: [], files: {}, range: 3};
+const fmtD = t => new Date(t * 1000).toLocaleDateString([], {month: "short", day: "numeric", year: "numeric"});
+const RANGES = [[1, "1 mo"], [3, "3 mo"], [6, "6 mo"], [99, "All"]];
+function hseries(segs){                       // concatenate hourly arrays, oldest first
+  const t = [], g = {gardner: {held: [], pending: []}, yatskar: {held: [], pending: []}};
+  for (const s of [...segs].reverse()) { const f = H.files[s.file]; if (!f) continue;
+    for (let i = 0; i < f.labs.gardner.held.length; i++) t.push(f.start + i * f.step);
+    for (const l of ["gardner", "yatskar"]) for (const k of ["held", "pending"]) g[l][k].push(...f.labs[l][k]); }
+  if (t.length > 24 * 45) {                    // daily averages on long ranges
+    const dt = [], dg = {gardner: {held: [], pending: []}, yatskar: {held: [], pending: []}};
+    for (let i = 0; i < t.length; i += 24) { dt.push(t[i]);
+      for (const l of ["gardner", "yatskar"]) for (const k of ["held", "pending"]) {
+        const sl = g[l][k].slice(i, i + 24); dg[l][k].push(sl.reduce((a, b) => a + b, 0) / sl.length); } }
+    return {t: dt, g: dg, daily: true}; }
+  return {t, g, daily: false};
+}
+function hchart(el, S, key, label){
+  const n = S.t.length; if (!n) { el.innerHTML = `<p class="sub">No months rebuilt yet.</p>`; return; }
+  const W = 1100, Hh = 200, m = {l: 36, r: 12, t: 8, b: 24};
+  const a = S.g.gardner[key], b = S.g.yatskar[key], tot = a.map((v, i) => v + b[i]);
+  const x0 = S.t[0], x1 = S.t[n - 1], ymax = Math.max(4, ...tot) * 1.1;
+  const X = t => m.l + (W - m.l - m.r) * (t - x0) / Math.max(1, x1 - x0), Y = v => Hh - m.b - (Hh - m.t - m.b) * v / ymax;
+  const line = arr => arr.map((v, i) => (i ? "L" : "M") + X(S.t[i]).toFixed(1) + "," + Y(v).toFixed(1)).join("");
+  const area = (top, bot) => line(top) + bot.map((v, i) => "L" + X(S.t[bot.length - 1 - i]).toFixed(1) + "," + Y(bot[bot.length - 1 - i]).toFixed(1)).join("") + "Z";
+  const zero = a.map(() => 0), yt = Array.from({length: 5}, (_, i) => Math.round(ymax * i / 4));
+  const xt = Array.from({length: 5}, (_, i) => x0 + (x1 - x0) * i / 4);
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${Hh}" role="img" aria-label="${esc(label)}">
+    <g class="grid">${yt.map(v => `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(v)}" y2="${Y(v)}"/>`).join("")}</g>
+    <g class="axis">${yt.map(v => `<text x="${m.l - 6}" y="${Y(v) + 4}" text-anchor="end">${v}</text>`).join("")}
+      ${xt.map(t => `<text x="${X(t)}" y="${Hh - 5}" text-anchor="middle">${fmtD(t)}</text>`).join("")}</g>
+    <path d="${area(a, zero)}" fill="var(--series-1)" fill-opacity=".85"/>
+    <path d="${area(tot, a)}" fill="var(--series-2)" fill-opacity=".85"/>
+    <path d="${line(a)}" fill="none" stroke="var(--surface-1)" stroke-width="2"/>
+    <line class="xh" y1="${m.t}" y2="${Hh - m.b}" stroke="var(--text-muted)" stroke-dasharray="3 3" visibility="hidden"/>
+    <rect x="${m.l}" y="0" width="${W - m.l - m.r}" height="${Hh}" fill="transparent" class="hit"/></svg>`;
+  const svg = el.querySelector("svg"), xh = el.querySelector(".xh");
+  el.querySelector(".hit").addEventListener("mousemove", ev => {
+    const r = svg.getBoundingClientRect(), t = x0 + (x1 - x0) * ((ev.clientX - r.left) * W / r.width - m.l) / (W - m.l - m.r);
+    const i = Math.max(0, Math.min(n - 1, Math.round((n - 1) * (t - x0) / Math.max(1, x1 - x0))));
+    xh.setAttribute("x1", X(S.t[i])); xh.setAttribute("x2", X(S.t[i])); xh.setAttribute("visibility", "visible");
+    const when = S.daily ? fmtD(S.t[i]) + " (daily avg)" : fmtT(S.t[i]);
+    showTip(ev, `<b>${when}</b>${row("Gardner lab", a[i].toFixed(1))}${row("Yatskar lab", b[i].toFixed(1))}${row("Total", tot[i].toFixed(1))}`); });
+  el.querySelector(".hit").addEventListener("mouseleave", () => { hideTip(); xh.setAttribute("visibility", "hidden"); });
+}
+function hpeople(segs){
+  const by = {};
+  for (const s of segs) { const f = H.files[s.file]; if (!f) continue;
+    for (const [w, p] of Object.entries(f.people)) { const r = by[w] ||= {gardner: 0, yatskar: 0, peak: 0};
+      r.gardner += p.gardner; r.yatskar += p.yatskar; r.peak = Math.max(r.peak, p.peak); } }
+  const rows = Object.entries(by).map(([w, r]) => [w, r, r.gardner + r.yatskar]).sort((x, y) => y[2] - x[2]);
+  const f0 = v => v ? Math.round(v).toLocaleString() : "—";
+  $("#hpeople").innerHTML = `<thead><tr><th>Person</th><th class="num">Gardner GPU-h</th><th class="num">Yatskar GPU-h</th><th class="num">Total GPU-h</th><th class="num">Peak GPUs</th></tr></thead><tbody>${
+    rows.map(([w, r, t]) => `<tr><td>${esc(w)}</td><td class="num">${f0(r.gardner)}</td><td class="num">${f0(r.yatskar)}</td><td class="num">${f0(t)}</td><td class="num">${r.peak.toFixed(1)}</td></tr>`).join("") || `<tr><td colspan="5">No data yet.</td></tr>`}</tbody>`;
+}
+function hrender(){
+  const segs = H.segs.slice(0, H.range);
+  $("#hrange").innerHTML = RANGES.map(([k, l]) => `<button type="button" data-k="${k}" aria-pressed="${k === H.range}" ${k !== 99 && k > H.segs.length ? "disabled" : ""}>${l}</button>`).join("");
+  $("#hrange").querySelectorAll("button").forEach(b => b.onclick = () => { H.range = +b.dataset.k; hrender(); });
+  const S = hseries(segs);
+  hchart($("#hheld"), S, "held", "GPUs held per lab over time");
+  hchart($("#hpend"), S, "pending", "GPUs waiting in the queue per lab over time");
+  hpeople(segs);
+}
+async function loadHistory(){
+  try {
+    const idx = await fetch("data/backfill/index.json?t=" + Date.now()).then(r => r.json());
+    H.segs = idx.segments;
+    await Promise.all(H.segs.filter(s => !H.files[s.file] || idx.status !== "complete").map(s =>
+      fetch("data/backfill/" + s.file + "?t=" + (s.built || idx.updated)).then(r => r.json()).then(f => H.files[s.file] = f)));
+    const first = H.segs.length ? H.segs[H.segs.length - 1].start : null;
+    $("#hnote").textContent = !first ? "Rebuilding from Slurm accounting…" : idx.status === "complete"
+      ? `Rebuilt from Slurm accounting: ${fmtD(first)} to the board's start (${fmtD(H.segs[0].end)}).`
+      : `Rebuilding from Slurm accounting, newest month first: back to ${fmtD(first)} so far (goes back to Sep 2025).`;
+    hrender();
+  } catch (e) { $("#hnote").textContent = "History not available yet."; }
+}
+
 async function load(){
   try {
     const [b, h] = await Promise.all(["data/board.json", "data/history.json"].map(u => fetch(u + "?t=" + Date.now()).then(r => r.json())));
@@ -210,6 +308,7 @@ $("#theme").onclick = () => { const r = document.documentElement, dark = r.datas
   r.dataset.theme = dark ? "light" : "dark"; try { localStorage.setItem("theme", r.dataset.theme); } catch (e) {} };
 try { const t = localStorage.getItem("theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
 load(); setInterval(load, 60000);
+loadHistory(); setInterval(loadHistory, 600000);
 </script>
 </body>
 </html>
