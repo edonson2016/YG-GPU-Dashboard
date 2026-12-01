@@ -66,6 +66,10 @@ h3{font-size:13px;font-weight:600;margin:14px 0 4px;color:var(--text-secondary)}
 .seg button{background:none;border:0;border-left:1px solid var(--border);color:var(--text-secondary);padding:4px 11px;font:inherit;font-size:12px;cursor:pointer}
 .seg button:first-child{border-left:0}
 .seg button[aria-pressed="true"]{background:var(--border);color:var(--text-primary)}
+.ctrls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.srch input{font:inherit;font-size:12px;padding:4px 10px;border:1px solid var(--border);border-radius:7px;background:var(--surface-1);color:var(--text-primary);width:170px}
+.srch input::placeholder{color:var(--text-muted)}
+.srch input.nomatch{border-color:var(--warning)}
 .seg button:disabled{color:var(--text-muted);cursor:default}
 button.theme{margin-left:auto;background:none;border:1px solid var(--border);color:var(--text-secondary);border-radius:6px;padding:3px 10px;cursor:pointer}
 </style>
@@ -82,7 +86,8 @@ button.theme{margin-left:auto;background:none;border:1px solid var(--border);col
   <section class="card">
     <div class="hhead"><div><h2>GPUs held vs in use</h2>
       <p class="sub" id="lnote">All B200 GPUs held by the two labs (dgx-b200 and MIG partitions), last 14 days.</p></div>
-      <div class="seg" id="labsel" role="group" aria-label="Lab"></div></div>
+      <div class="ctrls"><div class="srch"><input id="who" type="search" list="whos" placeholder="Search a person…" aria-label="Show one person" autocomplete="off"><datalist id="whos"></datalist></div>
+      <div class="seg" id="labsel" role="group" aria-label="Lab"></div></div></div>
     <p class="sub">"In use" = duty cycle ≥ 5 % or ≥ 1 GiB memory, from the cluster's per-GPU exporter. The lab split is by Slurm account (Gardner = jacobrg-*, Yatskar = myatskar-*).</p>
     <div class="legend"><span><i style="background:var(--series-1)"></i>Held</span><span><i style="background:var(--series-2)"></i>In use</span></div>
     <div id="trend"></div>
@@ -151,7 +156,27 @@ function tiles(b){
 let LIVE = [], SPLIT = {}, LAB = "both";
 try { LAB = localStorage.getItem("lab") || "both"; } catch (e) {}
 const LABS = [["both", "Both labs"], ["gardner", "Gardner"], ["yatskar", "Yatskar"]];
+let PEOPLE = {}, PERSON = "";                  // per-person split: entry.people (new) or history_people.json (rebuilt)
+function personNames(){
+  const s = new Set();
+  for (const v of Object.values(PEOPLE)) for (const n of Object.keys(v)) s.add(n);
+  for (const d of LIVE) if (d.people) for (const n of Object.keys(d.people)) s.add(n);
+  return [...s].sort((a, b) => a.localeCompare(b, undefined, {sensitivity: "base"}));
+}
+function matchPerson(q){                       // exact (case-insensitive), else the only name containing q
+  q = q.trim().toLowerCase(); if (!q) return "";
+  const names = personNames(), exact = names.find(n => n.toLowerCase() === q);
+  if (exact) return exact;
+  const hits = names.filter(n => n.toLowerCase().includes(q));
+  return hits.length === 1 ? hits[0] : null;
+}
 function trendData(){                          // live samples; per-lab from entry.labs (new) or history_labs.json (rebuilt)
+  if (PERSON) return LIVE.map(d => {
+    const per = d.people || PEOPLE[d.t];
+    if (!per) return {t: d.t, held: null, busy: null};
+    const v = per[PERSON] || [0, 0];
+    return {t: d.t, held: v[0], busy: v[1], idle: v[0] - v[1]};
+  });
   return LIVE.map(d => {
     const s = d.labs || SPLIT[d.t];
     if (!s) return LAB === "both" ? {...d} : {t: d.t, held: null, busy: null};
@@ -162,11 +187,24 @@ function trendData(){                          // live samples; per-lab from ent
   });
 }
 function labsel(){
-  $("#labsel").innerHTML = LABS.map(([k, l]) => `<button type="button" data-k="${k}" aria-pressed="${k === LAB}">${l}</button>`).join("");
-  $("#labsel").querySelectorAll("button").forEach(b => b.onclick = () => { LAB = b.dataset.k;
-    try { localStorage.setItem("lab", LAB); } catch (e) {} labsel(); trend(); });
-  $("#lnote").textContent = (LAB === "both" ? "All B200 GPUs held by the two labs" : `B200 GPUs held under the ${LAB === "gardner" ? "Gardner (jacobrg-*)" : "Yatskar (myatskar-*)"} accounts`)
-    + " (dgx-b200 and MIG partitions), last 14 days.";
+  $("#labsel").innerHTML = LABS.map(([k, l]) => `<button type="button" data-k="${k}" aria-pressed="${!PERSON && k === LAB}">${l}</button>`).join("");
+  $("#labsel").querySelectorAll("button").forEach(b => b.onclick = () => { LAB = b.dataset.k; PERSON = ""; $("#who").value = "";
+    $("#who").classList.remove("nomatch"); try { localStorage.setItem("lab", LAB); } catch (e) {} labsel(); trend(); });
+  $("#lnote").textContent = PERSON ? `B200 GPUs held by ${PERSON} under the two labs' accounts, last 14 days.`
+    : (LAB === "both" ? "All B200 GPUs held by the two labs" : `B200 GPUs held under the ${LAB === "gardner" ? "Gardner (jacobrg-*)" : "Yatskar (myatskar-*)"} accounts`)
+      + " (dgx-b200 and MIG partitions), last 14 days.";
+}
+function whoInit(){
+  const inp = $("#who");
+  const fill = () => { $("#whos").innerHTML = personNames().map(n => `<option value="${esc(n)}"></option>`).join(""); };
+  inp.addEventListener("focus", fill);
+  inp.addEventListener("input", () => {
+    const m = matchPerson(inp.value);
+    inp.classList.toggle("nomatch", m === null);
+    if (m === null) return;                    // ambiguous or no match: keep the current view
+    PERSON = m; labsel(); trend();
+  });
+  fill();
 }
 function trend(){
   const el = $("#trend"), h = trendData();
@@ -334,6 +372,8 @@ async function loadHistory(){
 }
 async function loadSplit(){
   try { SPLIT = await fetch("data/history_labs.json?t=" + Date.now()).then(r => r.json()); trend(); } catch (e) {}
+  try { PEOPLE = await fetch("data/history_people.json?t=" + Date.now()).then(r => r.json());
+    $("#whos").innerHTML = personNames().map(n => `<option value="${esc(n)}"></option>`).join(""); if (PERSON) trend(); } catch (e) {}
 }
 
 async function load(){
@@ -348,7 +388,7 @@ $("#theme").onclick = () => { const r = document.documentElement, dark = r.datas
   r.dataset.theme = dark ? "light" : "dark"; try { localStorage.setItem("theme", r.dataset.theme); } catch (e) {} };
 try { const t = localStorage.getItem("theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
 load(); setInterval(load, 60000);
-labsel(); loadSplit();
+labsel(); whoInit(); loadSplit();
 loadHistory(); setInterval(loadHistory, 600000);
 </script>
 </body>
