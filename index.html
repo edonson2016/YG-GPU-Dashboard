@@ -277,7 +277,7 @@ function pending(b){
 
 function ownerSays(j, nb){
   const s = j.owner_says, to = (j.lent_to || []).join(", ");
-  if (s === "lendable" && to) return nb > 0 ? `lent to ${esc(to)} · in use` : `lent to ${esc(to)} · idle`;
+  if (to) return nb > 0 ? `lent to ${esc(to)} · in use` : `lent to ${esc(to)} · idle`;   // 12-11: any state (parccllm loans show in_use)
   return esc(s || "—");
 }
 function alloc(b){
